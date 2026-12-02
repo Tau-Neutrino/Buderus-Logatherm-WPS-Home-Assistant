@@ -51,7 +51,9 @@ sections:
         name: Brine outlet
         icon: mdi:arrow-up-bold-circle-outline
         color: blue
-      # Hot water gauge: value as on the pump display (GT3 + offset); a charge starts below "Start" and ends at "Stop".
+      # Hot water gauge: value as on the pump display (GT3 + offset). A charge starts when GT3 falls to the start
+      # threshold and ends when the heat pump flow GT8 reaches DHW_GT8_STOP_TEMP ("Stop", not a GT3 value, so no
+      # offset; the displayed value peaks about 0.5–1 K above it). Green zone = start … stop.
       - type: custom:plotly-graph
         raw_plotly_config: true
         grid_options:
@@ -67,11 +69,11 @@ sections:
             const off = v('hot_water_setpoint_offset', 0);
             vars.hw = v('hot_water_display', 0);
             vars.start = Math.round((v('hot_water_start', 40) + off) * 10) / 10;
-            vars.stop = Math.round((v('hot_water_stop', 46) + off) * 10) / 10;
+            vars.stop = Math.round(v('hot_water_stop_at_gt8', 54) * 10) / 10;
             vars.target = v('hot_water_setpoint', 50);
-            // Target zone: between setpoint and stop (dark green, dotted outline).
-            vars.zlo = Math.min(vars.target, vars.stop);
-            vars.zhi = Math.max(vars.target, vars.stop);
+            // Charge zone: between start and stop (green, dotted edges, triangles pointing into it).
+            vars.zlo = Math.min(vars.start, vars.stop);
+            vars.zhi = Math.max(vars.start, vars.stop);
           }
         entities:
           - type: indicator
@@ -97,8 +99,7 @@ sections:
                 thickness: 0
               steps: |-
                 $fn ({ vars }) => [
-                  { range: [40, Math.max(40, vars.start)], color: '#bbdefb' },
-                  { range: [Math.max(40, vars.start), Math.max(40, vars.zlo)], color: '#c8e6c9' },
+                  { range: [40, Math.max(40, vars.zlo)], color: '#bbdefb' },
                   { range: [Math.max(40, vars.zlo), Math.min(60, vars.zhi)], color: '#66bb6a' },
                   { range: [Math.min(60, vars.zhi), 60], color: '#ffe0b2' }
                 ]
@@ -121,18 +122,23 @@ sections:
               const c = Math.cos(a), s = Math.sin(a);
               const r0 = 0.66 * r, r1 = 1.03 * r, w = 5;
               const pt = (d, o) => `${(d * c - o * s).toFixed(1)},${(d * s + o * c).toFixed(1)}`;
-              // Dotted outline around the target zone: ring segment 0.75 r … r as a polygon (Plotly paths have no arcs).
               const ang = (x) => Math.PI * (1 - (Math.min(60, Math.max(40, x)) - 40) / 20);
-              const a0 = ang(vars.zhi), a1 = ang(vars.zlo), n = 24, arc = [];
-              for (let i = 0; i <= n; i++) { const t = a0 + (a1 - a0) * i / n; arc.push(`${(r * Math.cos(t)).toFixed(1)},${(r * Math.sin(t)).toFixed(1)}`); }
-              for (let i = n; i >= 0; i--) { const t = a0 + (a1 - a0) * i / n; arc.push(`${(0.75 * r * Math.cos(t)).toFixed(1)},${(0.75 * r * Math.sin(t)).toFixed(1)}`); }
               const base = { type: 'path', layer: 'above', xref: 'paper', yref: 'paper', xsizemode: 'pixel', ysizemode: 'pixel', xanchor: 0.5, yanchor: 0 };
-              return [{
-                ...base,
-                path: `M ${arc.join(' L ')} Z`,
-                fillcolor: 'rgba(0,0,0,0)',
-                line: { color: '#1b5e20', width: 1.5, dash: 'dot' },
-              }, {
+              const xy = (d, t) => `${(d * Math.cos(t)).toFixed(1)},${(d * Math.sin(t)).toFixed(1)}`;
+              // Zone edge at value x: dotted radial line across the ring (0.75 r … r).
+              const edge = (x) => ({ ...base, path: `M ${xy(0.75 * r, ang(x))} L ${xy(r, ang(x))}`,
+                                     line: { color: '#1b5e20', width: 1.5, dash: 'dot' } });
+              // Triangle in the middle of the ring just outside the zone, tip on the edge, pointing along the arc
+              // into the zone (dir +1 = towards higher values = clockwise). 10 px long, 12 px wide, needle colours.
+              const tri = (x, dir) => {
+                const t = ang(x), rm = 0.875 * r, L = 10, h = 6;
+                const ux = Math.cos(t), uy = Math.sin(t), tx = dir * uy, ty = -dir * ux;
+                const P = (px, py) => `${px.toFixed(1)},${py.toFixed(1)}`;
+                const bx = rm * ux - L * tx, by = rm * uy - L * ty;
+                return { ...base, path: `M ${P(rm * ux, rm * uy)} L ${P(bx + h * ux, by + h * uy)} L ${P(bx - h * ux, by - h * uy)} Z`,
+                         fillcolor: '#37474f', line: { color: '#263238', width: 1 } };
+              };
+              return [edge(vars.zlo), edge(vars.zhi), tri(vars.zlo, 1), tri(vars.zhi, -1), {
                 ...base,
                 path: `M ${pt(r0, w)} L ${pt(r1, 0)} L ${pt(r0, -w)} Z`,
                 fillcolor: '#37474f',
